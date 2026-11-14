@@ -1,3 +1,7 @@
+// Copyright (c) 2026 c933103 and contributors.
+// SPDX-License-Identifier: LicenseRef-OREV-Community-1.0
+// See LICENSE.
+
 namespace ExportViewer;
 internal static class Program
 {

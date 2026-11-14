@@ -1,0 +1,14 @@
+OpenRouter Export Viewer (OREV)
+Copyright (c) 2026 c933103 and contributors.
+
+The project-authored portions are distributed under the OREV Community
+License 1.0 (LicenseRef-OREV-Community-1.0). See LICENSE for the full text.
+
+The license text is derived from and differs from the Apache License,
+Version 2.0. This project is not licensed under the unmodified Apache License
+and is not endorsed by the Apache Software Foundation.
+
+Bundled and referenced third-party components retain their original licenses.
+Their notices appear in notices/ and in their respective package metadata.
+The project license does not claim rights in imported conversations, user
+files or other independently owned content.
