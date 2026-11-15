@@ -1,10 +1,10 @@
-# OpenRouter Export Viewer 0.1.2
+# OpenRouter Export Viewer 0.1.3
 
 A portable Windows native application for OpenRouter `orpg.3.0` chat exports.
 
 ## License
 
-Project-authored code is distributed under the **[OREV Community License 1.0](LICENSE)**.
+Project-authored code is distributed under the **[OREV Community License 1.1](LICENSE)**.
 See [LICENSING.md](LICENSING.md) for third-party notices and imported data.
 
 ## Run
