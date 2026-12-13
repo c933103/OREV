@@ -110,7 +110,7 @@ internal static class Program
 
         rooms.Items[0].Selected = false;
         rooms.Items[1].Selected = true;
-        await Task.Yield();
+        await AfterFormCallbacks(form);
         var feed = (FlowLayoutPanel)Get(form, "feed")!;
         Expect(Descendants(feed).OfType<RichTextBox>().Any(box => box.Text.Trim() == "Message from the second export"),
             "Selecting the other same-named JSON must render its own message");
@@ -196,7 +196,7 @@ internal static class Program
     {
         ((TextBox)Get(form, "search")!).Text = "Bulk folder";
         ((ListView)Get(form, "rooms")!).Items[0].Selected = true;
-        await Task.Yield();
+        await AfterFormCallbacks(form);
         ((Button)Get(form, "next")!).PerformClick();
         for (int i = 0; i < 200 && (bool)Get(form, "sessionDirty")!; i++) await Task.Delay(20);
         Expect(!(bool)Get(form, "sessionDirty")!, "Session must autosave while the original window is open");
@@ -252,6 +252,15 @@ internal static class Program
     [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true)]
     static extern nint SendMessageW(nint window, int message, nint wParam, nint lParam);
 
+    // Task.Yield can resume on the synchronization context before the form's
+    // own BeginInvoke queue runs. Post behind the selection update on that form.
+    static Task AfterFormCallbacks(Form form)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        form.BeginInvoke((Action)done.SetResult);
+        return done.Task;
+    }
+
     // Send input only to this test window, restoring the thread's modifiers immediately.
     static async Task Press(ListView list, Keys key, Keys modifier = Keys.None)
     {
@@ -266,7 +275,7 @@ internal static class Program
             SendMessageW(list.Handle, 0x101, (int)key, unchecked((int)0xc0000001)); // WM_KEYUP
         }
         finally { Expect(SetKeyboardState(original), "Restore test modifiers"); }
-        await Task.Yield();
+        await AfterFormCallbacks(list.FindForm()!);
     }
 
     static async Task CheckListNavigation(MainForm form, string scratch, string third)
@@ -289,7 +298,7 @@ internal static class Program
         list.SelectedIndices.Clear();
         middle.Selected = middle.Focused = middle.Checked = true;
         middle.EnsureVisible();
-        await Task.Yield();
+        await AfterFormCallbacks(form);
         ((Button)Get(form, "next")!).PerformClick();
         Expect((int)Get(form, "page")! == 1, "Start in the middle of the list on the second page");
         var feed = (FlowLayoutPanel)Get(form, "feed")!;
@@ -305,7 +314,7 @@ internal static class Program
         {
             int before = middle.Bounds.Y;
             SendMessageW(list.Handle, 0x020A, (direction * 120) << 16, 0); // WM_MOUSEWHEEL
-            await Task.Yield();
+            await AfterFormCallbacks(form);
             Expect(middle.Bounds.Y != before && list.SelectedIndices.Count == 250 && middle.Checked &&
                 list.FocusedItem == middle && !card.IsDisposed, "Wheel scrolling must leave the selection and preview alone");
         }
