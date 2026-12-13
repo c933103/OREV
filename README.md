@@ -1,4 +1,4 @@
-# OpenRouter Export Viewer 0.1.7
+# OpenRouter Export Viewer 0.1.8
 
 A portable Windows native application for OpenRouter `orpg.3.0` chat exports.
 
@@ -32,6 +32,7 @@ If a source file changed since the session was saved, OREV asks whether to open 
 - The left pane groups conversations into collapsible folders, one per source JSON file. When filenames match, the folder headings use distinct numbers and show their directories. Hover over a conversation to see its full source path.
 - Use **Add exports** to reopen a file after editing or replacing it. For changed, valid content, OREV shows the file path and warns how many checks a refresh will clear. Choose **Refresh folder** to load it. The default, **Keep current version**, keeps the open conversation and checks. Identical files keep their existing state without a prompt. An invalid file leaves the previous version open.
 - Filter conversations across folders by title.
+- With the conversation list focused, **Ctrl+A** selects all matching rows, including collapsed groups. It keeps your current chat, page and scroll position. Use **Shift+Up/Down** or **Shift+Page Up/Page Down** to extend or shrink a range. Use **Ctrl+Up/Down** to move the preview while keeping the selection. Scrolling alone leaves the preview and selection in place.
 - Click a conversation to read its messages. Parent links determine the reply order and indentation; model names identify parallel replies. “Go to parent” navigates to the parent message, including across pages.
 - Messages use native controls with basic Markdown formatting. Text, reasoning and tool bodies are visible by default. Reasoning/tool sections can be collapsed. Nested tool queries, results, source titles, URLs and errors are rendered as readable fields. HTML is never executed.
 - Embedded base64 raster images render **automatically inline**, in a background queue. PNG, JPEG, GIF's first frame, WebP and other formats supported by the bundled Skia decoder are supported. Base64 is streamed to a temporary file, then a bounded preview is decoded; the original stays unchanged. Temporary decoded files use delete-on-close.

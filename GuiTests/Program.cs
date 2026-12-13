@@ -83,6 +83,7 @@ internal static class Program
                 await CheckSamePathRefresh(form, first, second, scratch, decisions);
                 Expect(decisions.Count == 0, "Every changed export must show its warning");
                 await CheckSessionRestore(form, sessionPath, second, third, decisions, ShowWarning);
+                await CheckListNavigation(form, scratch, third);
                 File.WriteAllText(prefix + ".result", "PASS");
             }
             catch (Exception e) { Console.WriteLine(e.ToString()); Environment.ExitCode = 1; }
@@ -109,6 +110,7 @@ internal static class Program
 
         rooms.Items[0].Selected = false;
         rooms.Items[1].Selected = true;
+        await AfterFormCallbacks(form);
         var feed = (FlowLayoutPanel)Get(form, "feed")!;
         Expect(Descendants(feed).OfType<RichTextBox>().Any(box => box.Text.Trim() == "Message from the second export"),
             "Selecting the other same-named JSON must render its own message");
@@ -194,6 +196,7 @@ internal static class Program
     {
         ((TextBox)Get(form, "search")!).Text = "Bulk folder";
         ((ListView)Get(form, "rooms")!).Items[0].Selected = true;
+        await AfterFormCallbacks(form);
         ((Button)Get(form, "next")!).PerformClick();
         for (int i = 0; i < 200 && (bool)Get(form, "sessionDirty")!; i++) await Task.Delay(20);
         Expect(!(bool)Get(form, "sessionDirty")!, "Session must autosave while the original window is open");
@@ -242,6 +245,114 @@ internal static class Program
         Expect(decisions.Count == 0, "All startup and re-add warnings must have been shown");
         Console.WriteLine("PASS: session autosave, startup restore, and confirmation for changed exports");
     }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool GetKeyboardState([System.Runtime.InteropServices.Out] byte[] state);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetKeyboardState(byte[] state);
+    [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true)]
+    static extern nint SendMessageW(nint window, int message, nint wParam, nint lParam);
+
+    // Task.Yield can resume on the synchronization context before the form's
+    // own BeginInvoke queue runs. Post behind the selection update on that form.
+    static Task AfterFormCallbacks(Form form)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        form.BeginInvoke((Action)done.SetResult);
+        return done.Task;
+    }
+
+    // Send input only to this test window, restoring the thread's modifiers immediately.
+    static async Task Press(ListView list, Keys key, Keys modifier = Keys.None)
+    {
+        var original = new byte[256];
+        Expect(GetKeyboardState(original), "Read the test thread keyboard state");
+        var state = new byte[256];
+        if (modifier != Keys.None) state[(int)modifier] = 0x80;
+        try
+        {
+            Expect(SetKeyboardState(state), "Set test modifier");
+            SendMessageW(list.Handle, 0x100, (int)key, 1); // WM_KEYDOWN
+            SendMessageW(list.Handle, 0x101, (int)key, unchecked((int)0xc0000001)); // WM_KEYUP
+        }
+        finally { Expect(SetKeyboardState(original), "Restore test modifiers"); }
+        await AfterFormCallbacks(list.FindForm()!);
+    }
+
+    static async Task CheckListNavigation(MainForm form, string scratch, string third)
+    {
+        string many = Path.Combine(scratch, "navigation.json");
+        var data = new JsonArray();
+        for (int i = 0; i < 250; i++)
+        {
+            var room = i == 125 ? JsonNode.Parse(File.ReadAllText(third))!["rooms"]![0]!.DeepClone()
+                : JsonNode.Parse("""{"messages":{},"items":{},"characters":{}}""")!;
+            room["title"] = $"Navigation {i:D3}";
+            data.Add(room);
+        }
+        File.WriteAllText(many, new JsonObject { ["version"] = "orpg.3.0", ["rooms"] = data }.ToJsonString());
+        await (Task)Method("LoadFiles").Invoke(form, new object[] { new[] { many } })!;
+        var list = (ListView)Get(form, "rooms")!;
+        ((TextBox)Get(form, "search")!).Text = "Navigation";
+        list.Focus();
+        var middle = list.Items[125];
+        list.SelectedIndices.Clear();
+        middle.Selected = middle.Focused = middle.Checked = true;
+        middle.EnsureVisible();
+        await AfterFormCallbacks(form);
+        ((Button)Get(form, "next")!).PerformClick();
+        Expect((int)Get(form, "page")! == 1, "Start in the middle of the list on the second page");
+        var feed = (FlowLayoutPanel)Get(form, "feed")!;
+        var card = feed.Controls[0];
+        int y = middle.Bounds.Y;
+        int mark() => (int)SendMessageW(list.Handle, 0x1000 + 66, 0, 0);
+        Expect(mark() == 125, "Initial Shift anchor");
+        await Press(list, Keys.A, Keys.ControlKey);
+        Expect(list.Items.Count == 250 && list.SelectedIndices.Count == 250 && list.FocusedItem == middle &&
+            mark() == 125 && middle.Checked && middle.Bounds.Y == y && !card.IsDisposed && (int)Get(form, "page")! == 1,
+            $"Ctrl+A must keep focus, anchor, viewport, checks and page. Selected {list.SelectedIndices.Count}, focus {list.FocusedItem?.Index}, anchor {mark()}, Y {middle.Bounds.Y}/{y}");
+        foreach (int direction in new[] { -1, 1 })
+        {
+            int before = middle.Bounds.Y;
+            SendMessageW(list.Handle, 0x020A, (direction * 120) << 16, 0); // WM_MOUSEWHEEL
+            await AfterFormCallbacks(form);
+            Expect(middle.Bounds.Y != before && list.SelectedIndices.Count == 250 && middle.Checked &&
+                list.FocusedItem == middle && !card.IsDisposed, "Wheel scrolling must leave the selection and preview alone");
+        }
+        void CheckFocus(int count)
+        {
+            var row = list.FocusedItem!;
+            Expect(list.SelectedIndices.Count == count && Equals(Get(form, "current"), row.Tag) && middle.Checked,
+                $"Preview must follow focus {row.Index}, with {count} selected (actual {list.SelectedIndices.Count})");
+        }
+        await Press(list, Keys.Down, Keys.ControlKey);
+        Expect(list.FocusedItem?.Index == 126, "Ctrl+Down must move focus");
+        CheckFocus(250);
+        await Press(list, Keys.Up, Keys.ControlKey);
+        Expect(list.FocusedItem == middle, "Ctrl+Up must return focus");
+        CheckFocus(250);
+        await Press(list, Keys.Down, Keys.ShiftKey);
+        Expect(list.FocusedItem?.Index == 126 && middle.Selected, "Shift+Down must extend from the original anchor");
+        CheckFocus(2);
+        await Press(list, Keys.PageDown, Keys.ShiftKey);
+        int last = list.FocusedItem!.Index;
+        Expect(last > 126, "Shift+Page Down must extend the range");
+        CheckFocus(last - 125 + 1);
+        await Press(list, Keys.PageUp, Keys.ShiftKey);
+        Expect(list.FocusedItem!.Index < last, "Shift+Page Up must move back");
+        CheckFocus(Math.Abs(list.FocusedItem.Index - 125) + 1);
+        await Press(list, Keys.Up);
+        CheckFocus(1);
+        await Press(list, Keys.Up, Keys.ShiftKey);
+        CheckFocus(2);
+        await Press(list, Keys.Down, Keys.ShiftKey);
+        CheckFocus(1);
+        ((ToolStripButton)Get(form, "all")!).PerformClick();
+        Expect(list.CheckedIndices.Count == 250 && list.SelectedIndices.Count == 1, "Check all must preserve selection");
+        ((ToolStripButton)Get(form, "none")!).PerformClick();
+        Expect(list.CheckedIndices.Count == 0 && list.SelectedIndices.Count == 1, "Uncheck all must preserve selection");
+        Console.WriteLine("PASS: Ctrl+A, wheel scrolling, Ctrl/Shift navigation, page keys and batch checks");
+    }
+
     static void WithRestoredWindow(MainForm owner, string sessionPath,
         Func<IWin32Window, TaskDialogPage, TaskDialogButton> showWarning, Func<MainForm, Task> verify)
     {

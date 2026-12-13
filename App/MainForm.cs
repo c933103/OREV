@@ -16,7 +16,7 @@ public sealed class MainForm : Form
     readonly ToolStrip tools = new() { GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(8), AutoSize = true };
     readonly ToolStripButton open = new("Add exports…"), export = new("Export selected…"), all = new("Check all"), none = new("Uncheck all"), metadata = new("Metadata") { CheckOnClick = true }, cancelButton = new("Cancel") { Visible = false };
     readonly ToolStripDropDownButton sessionMenu = new("Session");
-    readonly ListView rooms = new() { Dock = DockStyle.Fill, View = View.Details, CheckBoxes = true, MultiSelect = true, FullRowSelect = true, HideSelection = false, BorderStyle = BorderStyle.None, ShowItemToolTips = true, ShowGroups = true };
+    readonly RoomList rooms = new() { Dock = DockStyle.Fill, View = View.Details, CheckBoxes = true, MultiSelect = true, FullRowSelect = true, HideSelection = false, BorderStyle = BorderStyle.None, ShowItemToolTips = true, ShowGroups = true };
     readonly TextBox search = new() { Dock = DockStyle.Top, PlaceholderText = "Filter conversations by title…", BorderStyle = BorderStyle.FixedSingle };
     readonly SplitContainer layout = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1, SplitterWidth = 5 };
     readonly SplitContainer detail = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel2, SplitterWidth = 5, Panel2Collapsed = true };
@@ -39,7 +39,8 @@ public sealed class MainForm : Form
     Conversation? current;
     Room? active => current?.Room;
     CancellationTokenSource? operation;
-    bool busy, filtering;
+    bool busy, filtering, bulkUpdating;
+    bool selectionPending, followFocus;
     CancellationTokenSource? previewCancel;
     readonly List<(JNode Node, PictureBox Picture, Label Label, Archive Archive)> imageQueue = new();
     readonly Func<IWin32Window, TaskDialogPage, TaskDialogButton> showRefreshWarning;
@@ -61,6 +62,7 @@ public sealed class MainForm : Form
         Text = "OpenRouter Export Viewer";
         StartPosition = FormStartPosition.CenterScreen; Size = new(1320, 900); MinimumSize = new(920, 620);
         Font = new("Segoe UI", 10); ForeColor = ink; BackColor = canvas;
+        heading.Font = new(Font.FontFamily, 11, FontStyle.Bold);
         tools.Items.AddRange(new ToolStripItem[] { open, sessionMenu, new ToolStripSeparator(), all, none, export, new ToolStripSeparator(), metadata, cancelButton });
         sessionMenu.DropDownItems.Add("Start new session…", null, (_, _) => StartNewSession());
         autosave.Tick += (_, _) => { if (!busy) SaveSession(); };
@@ -89,23 +91,25 @@ public sealed class MainForm : Form
         {
             if (filtering || e.Item.Tag is not Conversation conversation) return;
             if (e.Item.Checked) checks.Add(conversation); else checks.Remove(conversation);
+            if (bulkUpdating) return;
             UpdateExport();
             QueueSessionSave();
         };
-        rooms.SelectedIndexChanged += (_, _) =>
+        rooms.SelectedIndexChanged += (_, _) => QueueSelectionUpdate();
+        rooms.KeyDown += (_, e) =>
         {
-            if (!busy && !filtering && rooms.SelectedItems.Count > 0 &&
-                rooms.SelectedItems[0].Tag is Conversation conversation && current != conversation)
+            if (e.KeyData == (Keys.Control | Keys.A))
             {
-                current = conversation;
-                pendingReadingPosition = null;
-                page = 0;
-                RenderRoom();
+                e.SuppressKeyPress = true;
+                ApplySelection();
+                UpdateRows(rooms.SelectAllRows);
             }
-            UpdateExport();
-            if (!busy && !filtering) QueueSessionSave();
+            else if (e.KeyCode is Keys.Up or Keys.Down or Keys.PageUp or Keys.PageDown or Keys.Home or Keys.End)
+            {
+                // Ctrl+navigation moves focus without raising SelectedIndexChanged.
+                QueueSelectionUpdate(navigating: true);
+            }
         };
-        rooms.KeyDown += (_, e) => { if (e.Control && e.KeyCode == Keys.A) { foreach (ListViewItem item in rooms.Items) item.Selected = true; e.SuppressKeyPress = true; } };
         previous.Click += (_, _) => { if (page > 0) { pendingReadingPosition = null; page--; RenderRoom(); } };
         next.Click += (_, _) => { if (active != null && (page + 1) * PageSize < active.Thread.Count) { pendingReadingPosition = null; page++; RenderRoom(); } };
         feed.SizeChanged += (_, _) => ResizeCards();
@@ -120,7 +124,7 @@ public sealed class MainForm : Form
         FormClosing += (_, e) =>
         {
             if (busy) { operation?.Cancel(); e.Cancel = true; state.Text = "Cancelling… close the window again when complete."; }
-            else SaveSession();
+            else { ApplySelection(); SaveSession(); }
         };
         FormClosed += (_, _) =>
         {
@@ -245,6 +249,7 @@ public sealed class MainForm : Form
     async Task LoadFilesCore(string[] paths, SavedPosition? savedPosition = null)
     {
         if (busy || paths.Length == 0) return;
+        ApplySelection();
         using var token = new CancellationTokenSource();
         operation = token;
         progress.Value = 0;
@@ -382,10 +387,14 @@ public sealed class MainForm : Form
                 var item = items.FirstOrDefault(row => row.Group == preferredFolder)
                     ?? rooms.SelectedItems.Cast<ListViewItem>().FirstOrDefault() ?? items.FirstOrDefault();
                 current = item?.Tag as Conversation;
-                if (item != null) item.Selected = true;
+                if (item != null) item.Selected = item.Focused = true;
                 RenderRoom();
             }
-            else if (restoreReading) RenderRoom();
+            else if (restoreReading)
+            {
+                rooms.FocusedItem?.EnsureVisible();
+                RenderRoom();
+            }
             string summary = $"{sources.Sum(s => (long)s.Archive.Rooms.Count):N0} conversations in {sources.Count:N0} exports";
             if (duplicates > 0) summary += $" • {duplicates:N0} unchanged";
             if (refreshed > 0) summary += $" • {refreshed:N0} refreshed (checks reset in those folders)";
@@ -434,6 +443,10 @@ public sealed class MainForm : Form
 
     void Filter(IEnumerable<Conversation>? restoredSelection = null)
     {
+        ApplySelection();
+        var focus = rooms.FocusedItem?.Tag as Conversation;
+        var anchor = rooms.SelectionAnchor?.Tag as Conversation;
+        ListViewItem? focusedRow = null, anchorRow = null, activeRow = null;
         var selected = rooms.SelectedItems.Cast<ListViewItem>().Select(item => (Conversation)item.Tag!).ToHashSet();
         if (restoredSelection != null) selected.UnionWith(restoredSelection);
         filtering = true;
@@ -450,23 +463,76 @@ public sealed class MainForm : Form
                 {
                     Tag = conversation,
                     Checked = checks.Contains(conversation),
+                    Selected = selected.Contains(conversation),
                     ToolTipText = $"{room.Title}\n{source.Archive.Path}"
                 };
                 item.SubItems.Add(room.Thread.Count.ToString());
                 rooms.Items.Add(item);
-                item.Selected = selected.Contains(conversation);
+                if (conversation == focus) focusedRow = item;
+                if (conversation == anchor) anchorRow = item;
+                if (conversation == current) activeRow = item;
             }
         }
         finally { rooms.EndUpdate(); filtering = false; }
+        rooms.FocusedItem = focusedRow ?? activeRow;
+        rooms.SelectionAnchor = anchorRow ?? rooms.FocusedItem;
         UpdateExport();
     }
-    void SetChecks(bool value)
+    // Windows reports intermediate selections while extending or shrinking a range.
+    // Read focus once the input message finishes, before replacing the preview.
+    void QueueSelectionUpdate(bool navigating = false)
     {
-        foreach (ListViewItem item in rooms.Items) item.Checked = value;
+        if (busy || filtering || bulkUpdating || !sessionReady) return;
+        followFocus |= navigating;
+        if (selectionPending) return;
+        selectionPending = true;
+        BeginInvoke((Action)ApplySelection);
     }
+
+    void ApplySelection()
+    {
+        if (!selectionPending) return;
+        selectionPending = false;
+        bool navigating = followFocus;
+        followFocus = false;
+        if (busy || filtering || IsDisposed || Disposing) return;
+
+        var row = rooms.FocusedItem;
+        if (!navigating && row?.Selected != true)
+            row = rooms.SelectedIndices.Count > 0 ? rooms.Items[rooms.SelectedIndices[0]] : null;
+        if (row?.Tag is Conversation conversation && current != conversation)
+        {
+            current = conversation;
+            pendingReadingPosition = null;
+            page = 0;
+            RenderRoom();
+        }
+        UpdateExport();
+        QueueSessionSave();
+    }
+
+    void UpdateRows(Action update)
+    {
+        if (busy || filtering || bulkUpdating) return;
+        bulkUpdating = true;
+        try { update(); }
+        finally
+        {
+            bulkUpdating = false;
+            UpdateExport();
+            QueueSessionSave();
+        }
+    }
+
+    void SetChecks(bool value) => UpdateRows(() =>
+    {
+        rooms.BeginUpdate();
+        try { foreach (ListViewItem item in rooms.Items) item.Checked = value; }
+        finally { rooms.EndUpdate(); }
+    });
     void UpdateExport()
     {
-        int count = checks.Count > 0 ? checks.Count : rooms.SelectedItems.Count;
+        int count = checks.Count > 0 ? checks.Count : rooms.SelectedIndices.Count;
         export.Text = checks.Count > 0 ? $"Export checked ({count})…" : $"Export selected ({count})…";
         export.Enabled = !busy && count > 0;
     }
@@ -529,7 +595,6 @@ public sealed class MainForm : Form
         ClearFeed();
         if (current == null || active == null) { ShowWelcome(); previous.Enabled = next.Enabled = false; pageLabel.Text = ""; return; }
         heading.Text = active.Title + $"\n{active.Thread.Count:N0} messages • {active.Node.Length / 1048576.0:N2} MiB" + (active.BrokenLinks > 0 ? $" • {active.BrokenLinks} missing/cyclic parent links (all messages shown)" : "");
-        heading.Font = new(Font.FontFamily, 11, FontStyle.Bold);
         pageLabel.Text = $"Page {page + 1} / {Math.Max(1, (active.Thread.Count + PageSize - 1) / PageSize)}";
         previous.Enabled = page > 0; next.Enabled = (page + 1) * PageSize < active.Thread.Count;
         SetMetadata("Conversation metadata", active.Node);
