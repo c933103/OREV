@@ -1,4 +1,4 @@
-# OpenRouter Export Viewer 0.1.8
+# OpenRouter Export Viewer 0.1.9
 
 A portable Windows native application for OpenRouter `orpg.3.0` chat exports.
 
